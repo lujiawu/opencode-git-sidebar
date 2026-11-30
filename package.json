@@ -1,0 +1,11 @@
+{
+  "name": "opencode-git-sidebar",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "OpenCode TUI plugin: a collapsible git status file tree in the session sidebar.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test git-status.test.js"
+  },
+  "exports": { "./tui": "./tui.tsx" }
+}
