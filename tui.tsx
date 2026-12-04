@@ -15,9 +15,9 @@ const log = (...args: any[]) => {
 }
 
 const safe = (value: string) => value.replace(/[\x00-\x1f\x7f]/g, " ")
-// Rows rebuild on every refresh, so the press target lives here, not per row.
-// Prefixed keys: a file's basename could otherwise equal a directory path.
-let pressed: string | undefined
+// Single onMouseUp per row: opencode-native drops onMouseUp when an element also
+// has onMouseDown, and real opentui has no onClick — an isolated up handler is
+// the only click shape both hosts honor (native = same-element press+release).
 // A single file's patch measured up to 3.6MB / 110k lines in a real repo, so cap
 // by bytes before splitting: splitting the whole string would allocate 110k
 // strings to render a few dozen of them.
@@ -102,13 +102,13 @@ function Tree(props: { node: any; path: string; depth: number; collapsed: Set<st
       const key = path
       const closed = () => props.collapsed.has(key)
       return <box>
-        <text fg={props.theme.text.base} wrapMode="none" truncate onMouseDown={(e: any) => { e.stopPropagation(); pressed = `d:${key}` }} onMouseUp={(e: any) => { const hit = pressed === `d:${key}`; pressed = undefined; if (!hit) return; e.stopPropagation(); props.toggle(key) }}>{" ".repeat(Math.min(props.depth, 3))}{closed() ? "▸" : "▾"} {safe(label)}</text>
+        <text fg={props.theme.text.base} wrapMode="none" truncate onMouseUp={(e: any) => { e.stopPropagation(); props.toggle(key) }}>{" ".repeat(Math.min(props.depth, 3))}{closed() ? "▸" : "▾"} {safe(label)}</text>
         <Show when={!closed()}><Tree node={target} path={key} depth={props.depth + 1} collapsed={props.collapsed} toggle={props.toggle} open={props.open} theme={props.theme} /></Show>
       </box>
     }}</For>
     <For each={[...props.node.files].sort((a: any, b: any) => a.name.localeCompare(b.name))}>{(file: any) => {
       const full = props.path ? `${props.path}/${file.name}` : file.name
-      return <text fg={props.theme.text.muted} wrapMode="none" truncate onMouseDown={(e: any) => { e.stopPropagation(); pressed = `f:${full}` }} onMouseUp={(e: any) => { const hit = pressed === `f:${full}`; pressed = undefined; if (!hit) return; e.stopPropagation(); props.open(full) }}>{" ".repeat(Math.min(props.depth, 3))}<span style={{ fg: file.status.includes("D") ? props.theme.diff.text.removed : file.status.includes("A") || file.status === "?" ? props.theme.diff.text.added : props.theme.text.base }}>{file.status}</span> {safe(file.name)}</text>
+      return <text fg={props.theme.text.muted} wrapMode="none" truncate onMouseUp={(e: any) => { e.stopPropagation(); props.open(full) }}>{" ".repeat(Math.min(props.depth, 3))}<span style={{ fg: file.status.includes("D") ? props.theme.diff.text.removed : file.status.includes("A") || file.status === "?" ? props.theme.diff.text.added : props.theme.text.base }}>{file.status}</span> {safe(file.name)}</text>
     }}</For>
   </box>
 }
@@ -126,6 +126,7 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
   const refresh = () => {
     const directory = props.context.data.session.get(props.sessionID)?.location?.directory
       ?? props.context.data.location.default()?.directory
+    log("refresh", "sessionID=", props.sessionID, "directory=", directory ?? "<none>")
     if (!directory) return
     const current = ++generation
     // "-- ." keeps the tree to the session's directory when it is a repo subdir;
@@ -133,6 +134,7 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
     execFile("git", ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--", "."],
       { cwd: directory, maxBuffer: 4 * 1024 * 1024, timeout: 10000 }, (error, stdout) => {
         if (disposed || current !== generation) return
+        log("status", error ? `error=${error.message}` : `ok files=${stdout.length}`)
         if (error) return setStatus(null)
         setStatus(parseStatus(stdout))
       })
@@ -225,7 +227,7 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
 
   return <Show when={status()}>{(value) => <box>
     <box flexDirection="row">
-      <text fg={props.context.theme.text.base} wrapMode="none" truncate onMouseDown={(e: any) => { e.stopPropagation(); pressed = "h" }} onMouseUp={(e: any) => { const hit = pressed === "h"; pressed = undefined; if (!hit) return; e.stopPropagation(); toggleSection() }}><b>{props.prefs.expanded ? "▼" : "▶"} Git · {safe(value().branch)}</b></text>
+      <text fg={props.context.theme.text.base} wrapMode="none" truncate onMouseUp={(e: any) => { e.stopPropagation(); toggleSection() }}><b>{props.prefs.expanded ? "▼" : "▶"} Git · {safe(value().branch)}</b></text>
       <text fg={props.context.theme.text.muted} onMouseDown={refresh}>{" ↻"}</text>
       <Show when={process.env.HERDR_ENV === "1" && process.env.HERDR_WORKSPACE_ID}>
         <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={openHunk}>{hunkBusy() ? " ⋯" : " Hunk"}</text>
