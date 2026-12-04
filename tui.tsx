@@ -18,70 +18,39 @@ const safe = (value: string) => value.replace(/[\x00-\x1f\x7f]/g, " ")
 // Single onMouseUp per row: opencode-native drops onMouseUp when an element also
 // has onMouseDown, and real opentui has no onClick — an isolated up handler is
 // the only click shape both hosts honor (native = same-element press+release).
-// A single file's patch measured up to 3.6MB / 110k lines in a real repo, so cap
-// by bytes before splitting: splitting the whole string would allocate 110k
-// strings to render a few dozen of them.
-const DIFF_BYTES = 24000
+// A single file's patch measured up to 3.6MB / 110k lines in a real repo; the
+// native <diff> parser would stall the frame on that, so absurd sizes get a
+// pointer to the host viewer instead.
+const DIFF_MAX = 1024 * 1024
 const PANEL = "git-file"
 type PanelFile = { path: string; patch: string; additions?: number; deletions?: number; note?: string }
 // The claim and the clicked row are different components, so the opened file
 // lives at module scope (one plugin instance per TUI).
 const [panelFile, setPanelFile] = createSignal<PanelFile>()
-const [page, setPage] = createSignal(0)
-// <diff> and the single-node span layout are both new; each stays behind a
-// button so a bad one costs one click instead of the whole panel.
-const [native, setNative] = createSignal(false)
-const [compact, setCompact] = createSignal(true)
+// Same reason as panelFile: the host may dispose and rebuild the sidebar
+// component (panel open/close), so per-session collapsed sets live here.
+const collapsedByKey = new Map<string, Set<string>>()
 
 function DiffView(props: { context: any; panel: any }) {
-  // Everything derived from a signal must live in a memo: a plain read in the
-  // component body runs once, and <Show>'s keyed callback does not re-run while the
-  // condition stays truthy, so a later setPanelFile would never repaint the panel.
-  const data = createMemo(() => {
-    const file = panelFile() ?? { path: "", patch: "" }
-    const capped = file.patch.slice(0, DIFF_BYTES)
-    const lines = capped.split("\n")
-    // PanelInput publishes no height (verified at runtime), so rows ride on
-    // renderer.terminalHeight minus the header/footer rows we draw here.
-    const rows = Math.max(10, (props.context.renderer?.terminalHeight ?? 44) - 6)
-    const start = Math.min(page() * rows, Math.max(0, lines.length - rows))
-    const shown = lines.slice(start, start + rows)
-    return { file, capped, lines, shown, start, rows, pages: Math.max(1, Math.ceil(lines.length / rows)) }
-  })
-  createEffect(() => log("view", data().file.path, "patch=", data().file.patch.length, "rows=", data().shown.length,
-    "page=", page() + 1, "of", data().pages, "native=", native(), "compact=", compact()))
   try {
     props.context.keymap.layer(() => ({
       commands: [{ id: "git-sidebar.diff.close", title: "Close file diff", bind: "escape", run: () => props.panel.close?.() }],
     }))
   } catch {}
-  const color = (line: string) => line.startsWith("+") && !line.startsWith("+++") ? props.context.theme.diff.text.added
-    : line.startsWith("-") && !line.startsWith("---") ? props.context.theme.diff.text.removed
-    : line.startsWith("@@") ? props.context.theme.text.muted : props.context.theme.text.base
-  const jump = (delta: number) => setPage((current) => Math.max(0, Math.min(data().pages - 1, current + delta)))
+  const file = () => panelFile() ?? { path: "", patch: "" }
+  createEffect(() => log("view", file().path, "patch=", file().patch.length))
   return <box flexDirection="column">
-    <box flexDirection="row">
-      <text fg={props.context.theme.text.base} wrapMode="none" truncate><b>{data().file.path}</b>{` +${data().file.additions ?? 0} -${data().file.deletions ?? 0}`}</text>
-      <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={() => setNative((value) => !value)}>{native() ? " [自绘]" : " [原生]"}</text>
-      <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={() => setCompact((value) => !value)}>{compact() ? " [逐行]" : " [紧凑]"}</text>
-      <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={() => props.panel.toggleFullscreen?.()}>{" [全屏]"}</text>
-      <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={() => props.panel.close?.()}>{" [关闭]"}</text>
-    </box>
-    <Show when={native()}>
-      <diff diff={data().capped} showLineNumbers view="unified" />
+    <text fg={props.context.theme.text.base} wrapMode="none" truncate><b>{file().path}</b>{` +${file().additions ?? 0} -${file().deletions ?? 0}`}</text>
+    <Show when={file().patch.length <= DIFF_MAX} fallback={
+      <text fg={props.context.theme.text.muted} wrapMode="none" truncate>{"patch 超过 1MB，请用宿主 Open diff viewer 查看"}</text>
+    }>
+      {/* diff is not itself scrollable, so it is laid out at full content height
+          inside the host's scrollbox, which brings wheel + scrollbar for free. */}
+      <scrollbox>
+        <diff diff={file().patch} showLineNumbers view="unified" height={file().patch.split("\n").length} />
+      </scrollbox>
     </Show>
-    <Show when={!native() && compact()}>
-      <text wrapMode="none" truncate><For each={data().shown}>{(line) => <><span style={{ fg: color(line) }}>{line === "" ? " " : line}</span><br /></>}</For></text>
-    </Show>
-    <Show when={!native() && !compact()}>
-      <For each={data().shown}>{(line) => <text fg={color(line)} wrapMode="none" truncate>{line === "" ? " " : line}</text>}</For>
-    </Show>
-    <box flexDirection="row">
-      <text fg={props.context.theme.text.base} wrapMode="none" truncate>{data().file.note}</text>
-      <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={() => jump(-1)}>{" ◀"}</text>
-      <text fg={props.context.theme.text.muted} wrapMode="none">{` ${page() + 1}/${data().pages}${data().capped.length < data().file.patch.length ? " 已截断" : ""} Esc关闭`}</text>
-      <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={() => jump(1)}>{" ▶"}</text>
-    </box>
+    <text fg={props.context.theme.text.muted} wrapMode="none" truncate>{file().note || "滚轮滚动 · Esc 关闭"}</text>
   </box>
 }
 
@@ -115,7 +84,7 @@ function Tree(props: { node: any; path: string; depth: number; collapsed: Set<st
 
 function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs: (mutate: (draft: { expanded: boolean }) => void) => Promise<void> }) {
   const [status, setStatus] = createSignal<ReturnType<typeof parseStatus> | null>(null)
-  const [collapsed, setCollapsed] = createSignal(new Set<string>())
+  const [collapsed, setCollapsed] = createSignal(collapsedByKey.get(props.sessionID) ?? new Set<string>())
   const [hunkBusy, setHunkBusy] = createSignal(false)
   const tree = createMemo(() => fileTree(status()?.files ?? []))
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -181,9 +150,17 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
     if (["file.edited", "file.watcher.updated", "session.idle", "session.execution.succeeded", "vcs.branch.updated"].includes(details.type)) schedule()
   })
   const interval = setInterval(refresh, 15000)
+  // Guard on the directory VALUE: `session.get()` may track the whole session
+  // store, so this effect can re-run for unrelated updates; only a real
+  // directory change may reset the collapse state.
+  let lastDir = props.context.data.session.get(props.sessionID)?.location?.directory
   createEffect(() => {
-    props.context.data.session.get(props.sessionID)?.location?.directory
-    setCollapsed(new Set<string>())
+    const dir = props.context.data.session.get(props.sessionID)?.location?.directory
+    if (dir !== lastDir) {
+      lastDir = dir
+      setCollapsed(new Set<string>())
+      collapsedByKey.delete(props.sessionID)
+    }
     refresh()
   })
   onCleanup(() => {
@@ -196,6 +173,7 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
     const next = new Set(previous)
     if (next.has(path)) next.delete(path)
     else next.add(path)
+    collapsedByKey.set(props.sessionID, next)
     return next
   })
   const toggleSection = () => props.setPrefs((draft) => { draft.expanded = !draft.expanded })
@@ -206,7 +184,6 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
     const location = props.context.data.session.get(props.sessionID)?.location ?? props.context.data.location.default()
     if (!location?.directory) return
     setPanelFile({ path, patch: "" })
-    setPage(0)
     const opened = props.context.ui.panel.open(PANEL, { presentation: "panel" })
     log("open", path, "opened=", opened, "sessions=", props.context.data.session.get(props.sessionID) ? "session" : "no-session")
     if (!opened) return props.context.keymap?.dispatch?.("diff.open")
