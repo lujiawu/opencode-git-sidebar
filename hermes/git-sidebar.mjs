@@ -4,6 +4,8 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileTree, parseStatus } from '../git-status.js'
+import { createFilePreview, scanFiles, searchFiles } from './files.mjs'
+import { paginate } from './pagination.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -116,6 +118,166 @@ export default function register(sdk) {
   const click = (action, includeBlank = false) => event => {
     event.stopImmediatePropagation()
     if (includeBlank || !event.cellIsBlank) action()
+  }
+
+  function Pager({ pagination: p, onPage, t }) {
+    if (p.pages === 1) return null
+    const button = (label, target, enabled) => h(Box, {
+      onClick: enabled ? click(() => onPage(target), true) : undefined,
+    }, h(Text, { color: enabled ? t.color.label : t.color.muted }, label))
+    return h(Box, { flexDirection: 'row', columnGap: 1 },
+      button('‹ 上一页', p.page - 1, p.page > 0),
+      h(Text, { color: t.color.muted }, `${p.page + 1}/${p.pages}`),
+      button('下一页 ›', p.page + 1, p.page < p.pages - 1))
+  }
+
+  // A renderless modal owns input only while the inline search has focus.
+  // Ambient widgets never receive keyboard events themselves.
+  const searchInputApp = defineWidgetApp({
+    id: 'git-sidebar-input',
+    help: 'keyboard focus for the sidebar file search',
+    mode: 'modal',
+    init: () => null,
+    reduce: (state, input) => state.handle(input) ? state : null,
+    render: ({ state }) => h(SearchFocus, { state }),
+  })
+
+  function SearchFocus({ state }) {
+    React.useEffect(() => () => state.release(), [state])
+    return null
+  }
+
+  function FilesPanel({ active, dir, slots, t, openFile, refresh, notice, onFocus }) {
+    const [index, setIndex] = React.useState({ kind: 'idle', files: [] })
+    const [edit, setEdit] = React.useState({ query: '', cursor: 0 })
+    const { query, cursor } = edit
+    const [matches, setMatches] = React.useState({ kind: 'ready', files: [] })
+    const [folded, setFolded] = React.useState(() => new Set())
+    const [selected, setSelected] = React.useState(0)
+    const [focused, setFocused] = React.useState(false)
+    const [reload, setReload] = React.useState(0)
+    const [started, setStarted] = React.useState(false)
+    const handleRef = React.useRef(() => false)
+    const alive = React.useRef(true)
+    React.useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+    React.useEffect(() => { if (active) setStarted(true) }, [active])
+    React.useEffect(() => {
+      if (!started) return
+      const controller = new AbortController()
+      setIndex({ kind: 'loading', files: [] })
+      scanFiles(dir, { signal: controller.signal }).then(result => {
+        if (!controller.signal.aborted) setIndex({ kind: 'ready', ...result })
+      }).catch(error => {
+        if (!controller.signal.aborted) setIndex({ kind: 'error', files: [], message: error.message })
+      })
+      return () => controller.abort()
+    }, [dir, reload, started])
+    React.useEffect(() => {
+      if (!query || index.kind !== 'ready') return
+      const controller = new AbortController()
+      setMatches({ kind: 'loading', files: [] })
+      const timer = setTimeout(() => {
+        searchFiles(index.files, query, { signal: controller.signal }).then(files => {
+          if (!controller.signal.aborted) setMatches({ kind: 'ready', files, query, source: index.files })
+        }).catch(error => {
+          if (!controller.signal.aborted) setMatches({ kind: 'error', files: [], query, source: index.files, message: error.message })
+        })
+      }, 100)
+      return () => { clearTimeout(timer); controller.abort() }
+    }, [query, index])
+
+    const searchReady = matches.kind === 'ready' && matches.query === query && matches.source === index.files
+    const entries = React.useMemo(() => query
+      ? (searchReady ? matches.files : []).map(path => ({ path, label: path, depth: 0 }))
+      : treeRows(fileTree(index.files.map(path => ({ path, status: '' }))), folded),
+    [query, searchReady, matches.files, index.files, folded])
+    const position = Math.min(selected, Math.max(0, entries.length - 1))
+    const panelNotice = notice || (index.warnings?.length ? `${index.warnings.length} skipped` : '')
+    const availableRows = Math.max(1, slots - 1 - (panelNotice ? 1 : 0))
+    const sizing = paginate(entries.length, availableRows)
+    const pagination = paginate(entries.length, availableRows, Math.floor(position / sizing.size))
+    const { size: pageSize, offset } = pagination
+    React.useEffect(() => {
+      if (index.kind === 'ready' && (!query || searchReady)) {
+        setSelected(value => Math.min(value, Math.max(0, entries.length - 1)))
+      }
+    }, [entries.length, index.kind, query, searchReady])
+    const toggle = path => setFolded(previous => {
+      const next = new Set(previous)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+    const activate = file => {
+      if (!file) return
+      if (file.directory) toggle(file.path)
+      else openFile(file.path)
+    }
+    handleRef.current = ({ ch, key }) => {
+      if (!alive.current || !active || key.escape) return false
+      const move = delta => setSelected(value => Math.max(0,
+        Math.min(entries.length - 1, Math.min(value, Math.max(0, entries.length - 1)) + delta)))
+      if (key.return) activate(entries[position])
+      else if (key.downArrow) move(1)
+      else if (key.upArrow) move(-1)
+      else if (key.pageDown) move(pageSize)
+      else if (key.pageUp) move(-pageSize)
+      else if (key.leftArrow) setEdit(value => ({ ...value, cursor: Math.max(0, value.cursor - 1) }))
+      else if (key.rightArrow) setEdit(value => ({ ...value, cursor: Math.min([...value.query].length, value.cursor + 1) }))
+      else if (key.home) setEdit(value => ({ ...value, cursor: 0 }))
+      else if (key.end) setEdit(value => ({ ...value, cursor: [...value.query].length }))
+      else if (key.backspace || key.delete) {
+        setEdit(value => {
+          const chars = [...value.query]
+          const at = key.backspace ? value.cursor - 1 : value.cursor
+          if (at >= 0) chars.splice(at, 1)
+          return { query: chars.join(''), cursor: Math.max(0, value.cursor - (key.backspace ? 1 : 0)) }
+        })
+        setSelected(0)
+      }
+      else if (key.ctrl && ch === 'u') { setEdit({ query: '', cursor: 0 }); setSelected(0) }
+      else if (!key.ctrl && !key.meta && ch && !/[\x00-\x1f\x7f]/.test(ch)) {
+        setEdit(value => {
+          const chars = [...value.query]
+          chars.splice(value.cursor, 0, ch)
+          return { query: chars.join(''), cursor: value.cursor + [...ch].length }
+        })
+        setSelected(0)
+      }
+      return true
+    }
+    const focus = () => {
+      if (focused) return
+      setFocused(true)
+      onFocus(true)
+      sdk.openWidget(searchInputApp, {
+        handle: input => handleRef.current(input),
+        release: () => { if (alive.current) { setFocused(false); onFocus(false) } },
+      })
+    }
+    React.useEffect(() => {
+      if (active) refresh.current = () => { setReload(value => value + 1) }
+    }, [active, refresh])
+    if (!active) return null
+    const text = (value, color = t.color.muted, key) => h(Text, { key, color, wrap: 'truncate-end' }, safe(value))
+    const body = [h(Box, { key: 'search', onClick: click(focus, true) },
+      text(focused ? `› ${[...query].slice(0, cursor).join('')}▏${[...query].slice(cursor).join('')}` : `⌕ ${query || '搜索文件…'}`, focused ? t.color.primary : t.color.text))]
+    if (index.kind === 'loading' || index.kind === 'idle') body.push(text('扫描文件…', undefined, 'loading'))
+    else if (index.kind === 'error') body.push(text(index.message, t.color.error, 'error'))
+    else if (query && matches.kind === 'error' && matches.query === query && matches.source === index.files) body.push(text(matches.message, t.color.error, 'error'))
+    else if (query && !searchReady) body.push(text('搜索中…', undefined, 'searching'))
+    else if (!entries.length) body.push(text(query ? '无匹配文件' : '目录中没有文件', undefined, 'empty'))
+    else entries.slice(offset, offset + pageSize).forEach((file, i) => {
+      const prefix = file.directory ? file.closed ? '▸' : '▾' : ' '
+      body.push(h(Box, { key: file.path, flexDirection: 'row', onClick: click(() => { setSelected(offset + i); activate(file) }, true) },
+        h(Box, { flexGrow: 1, flexShrink: 1 }, text(`${position === offset + i ? '›' : ' '} ${' '.repeat(Math.min(file.depth, 6))}${prefix} ${file.label}`, position === offset + i ? t.color.primary : t.color.text)),
+        file.directory ? null : h(Box, { flexShrink: 0, onClick: click(() => openFile(file.path)) }, text(' ↗'))))
+    })
+    if (panelNotice) body.push(text(panelNotice, t.color.muted, 'notice'))
+    if (pagination.pages > 1) body.push(h(Pager, {
+      key: 'pages', pagination, onPage: page => setSelected(page * pageSize), t,
+    }))
+    return h(Box, { flexDirection: 'column' }, body)
   }
 
   /** Modal popup: read-only unified diff of one file, with hand-rolled scrolling. */
@@ -246,12 +408,21 @@ export default function register(sdk) {
     const [collapsed, setCollapsed] = React.useState(false)
     const [folded, setFolded] = React.useState(() => new Set())
     const [hunkBusy, setHunkBusy] = React.useState(false)
+    const [tab, setTab] = React.useState('git')
+    const [searchFocused, setSearchFocused] = React.useState(false)
+    const [gitPage, setGitPage] = React.useState(0)
     const refreshRef = React.useRef(() => {})
+    const filesRefreshRef = React.useRef(() => {})
+    const preview = React.useRef(null)
     const alive = React.useRef(true)
 
     React.useEffect(() => {
       alive.current = true
-      return () => { alive.current = false }
+      return () => {
+        alive.current = false
+        for (const service of preview.current?.values() || []) void service.close()
+        preview.current = null
+      }
     }, [])
 
     const showNotice = message => { if (alive.current) setNotice(message) }
@@ -308,13 +479,38 @@ export default function register(sdk) {
       }
     }, [dir])
 
-    const cardHeight = Math.max(10, (rows || 24) - 14)
-    const innerHeight = Math.max(6, cardHeight - 4)
-    const slots = Math.max(4, Math.min(24, innerHeight - 2))
+    // The SDK supplies terminal rows, not the rail's measured height.
+    // Leave room for chrome/composer; the host rail also has 1-col padding.
+    const maxHeight = Math.max(5, (rows || 24) - 10)
+    const slots = maxHeight - 2
+    const gitEntries = React.useMemo(() => phase.kind === 'ready'
+      ? treeRows(fileTree(phase.status.files), folded) : [], [phase, folded])
+    const gitPagination = paginate(gitEntries.length, slots, gitPage)
+    React.useEffect(() => {
+      // Do not reset the remembered page while a refresh is loading.
+      if (phase.kind === 'ready') setGitPage(gitPagination.page)
+    }, [phase.kind, gitPagination.page])
     const line = (text, color = t.color.muted, key) =>
       h(Text, { key, color, wrap: 'truncate-end' }, safe(text) || ' ')
     const openDiff = file => sdk.openWidget(diffApp, { dir, root, path: file.path, untracked: file.status === '?', offset: 0 })
-    const openFile = path => openWithSystem(join(root, path), showNotice)
+    const openFile = async (path, base = dir) => {
+      try {
+        preview.current ||= new Map()
+        if (!preview.current.has(base)) preview.current.set(base, createFilePreview(base))
+        const url = await preview.current.get(base).url(path)
+        if (alive.current) openWithSystem(url, showNotice)
+      } catch (error) { showNotice(`open failed: ${error.message}`) }
+    }
+    const tabs = h(Box, { key: 'tabs', flexDirection: 'row', columnGap: 1, width: '100%' },
+      h(Box, { flexShrink: 0, onClick: click(() => searchFocused ? showNotice('Esc 退出搜索后折叠') : setCollapsed(value => !value)) }, h(Text, { color: t.color.label }, collapsed ? '▶' : '▼')),
+      ...['git', 'files'].map(value => h(Box, {
+        key: value, width: 11, flexShrink: 0, justifyContent: 'flex-start',
+        onClick: click(() => searchFocused ? showNotice('Esc 退出搜索后切换 Tab') : setTab(value), true),
+      },
+        h(Text, { color: tab === value ? t.color.primary : t.color.muted, bold: tab === value },
+          tab === value ? `[${value === 'git' ? 'Git' : 'Files'}]` : value === 'git' ? 'Git' : 'Files'))),
+      h(Box, { flexGrow: 1 }),
+      h(Box, { flexShrink: 0, onClick: click(() => tab === 'git' ? refreshRef.current() : filesRefreshRef.current()) }, h(Text, { color: t.color.muted }, '↻')))
     const toggleDirectory = path => setFolded(previous => {
       const next = new Set(previous)
       if (next.has(path)) next.delete(path)
@@ -324,32 +520,22 @@ export default function register(sdk) {
 
     let body
     if (phase.kind === 'loading') {
-      body = h(ShimmerRows, { rows: innerHeight, width: WIDTH - 6, t })
+      body = [h(ShimmerRows, { key: 'loading', rows: Math.min(3, maxHeight - 1), width: WIDTH - 2, t })]
     } else if (phase.kind === 'error') {
       body = [line('Git · unavailable', t.color.label, 'title'),
         line(phase.message, t.color.error, 'error'),
         line(dir, t.color.muted, 'dir'),
-        ...Array.from({ length: Math.max(1, innerHeight - 3) }, (_, i) =>
-          line(i === 0 ? 'Retrying every 5s' : '', undefined, i))]
+        line('Retrying every 5s', t.color.muted, 'retry')].slice(0, maxHeight - 1)
     } else {
       const status = phase.status
-      const entries = treeRows(fileTree(status.files), folded)
-      const visible = entries.slice(0, entries.length > slots ? slots - 1 : slots)
-      const shownFiles = visible.filter(entry => !entry.directory).length
-      const title = h(Box, { key: 'title', flexDirection: 'row', columnGap: 1 },
-        h(Box, { flexShrink: 1, onClick: click(() => setCollapsed(value => !value)) },
-          h(Text, { bold: true, color: t.color.label, wrap: 'truncate-end' }, `${collapsed ? '▶' : '▼'} Git · ${safe(status.branch)}`)),
-        h(Box, { flexShrink: 0, onClick: click(() => refreshRef.current()) }, h(Text, { color: t.color.muted }, '↻')),
+      const visible = gitEntries.slice(gitPagination.offset, gitPagination.offset + gitPagination.size)
+      body = [h(Box, { key: 'sync', flexDirection: 'row', columnGap: 1, width: '100%' },
+        h(Box, { flexGrow: 1, flexShrink: 1 },
+          line(notice || `${status.branch} · ${sync(status)} · ${status.files.length} files`)),
         process.env.HERDR_ENV === '1' && process.env.HERDR_WORKSPACE_ID
-          ? h(Box, { flexShrink: 0, onClick: click(openHunk) }, h(Text, { color: t.color.muted }, hunkBusy ? '⋯' : 'Hunk')) : null)
-      body = [title,
-        line(notice || `${sync(status)} · ${status.files.length} files`, t.color.muted, 'sync'),
-        ...Array.from({ length: slots }, (_, i) => {
-          const file = visible[i]
-          if (!file) {
-            return line(i === visible.length && entries.length > slots
-              ? `… +${status.files.length - shownFiles} files` : '', undefined, i)
-          }
+          ? h(Box, { width: 4, flexShrink: 0, justifyContent: 'flex-end', onClick: click(openHunk, true) },
+            h(Text, { color: t.color.muted }, hunkBusy ? '⋯' : 'Hunk')) : null),
+        ...visible.map(file => {
           const indent = ' '.repeat(Math.min(file.depth, 6))
           if (file.directory) return h(Box, { key: file.path, onClick: click(() => toggleDirectory(file.path)) },
             h(Text, { color: t.color.label, wrap: 'truncate-end' }, `${indent}${file.closed ? '▸' : '▾'} ${safe(file.label)}`))
@@ -358,18 +544,23 @@ export default function register(sdk) {
           return h(Box, { flexDirection: 'row', key: file.path, onClick: click(() => openDiff(file), true) },
             h(Box, { flexGrow: 1, flexShrink: 1 },
               h(Text, { color, wrap: 'truncate-end' }, `${indent}${file.status.padEnd(2)} ${safe(file.label)}`)),
-            h(Box, { flexShrink: 0, onClick: click(() => openFile(file.path)) },
+            h(Box, { flexShrink: 0, onClick: click(() => openFile(file.path, root)) },
               h(Text, { color: t.color.muted }, ' ↗')))
         })]
-      if (collapsed) body = body.slice(0, 2)
+      if (gitPagination.pages > 1) body.push(h(Pager, {
+        key: 'pages', pagination: gitPagination, onPage: setGitPage, t,
+      }))
     }
-    return h(Dialog, { width: WIDTH },
-      h(Box, { flexDirection: 'column', height: collapsed && phase.kind === 'ready' ? 2 : innerHeight }, body))
+    return h(Box, { width: WIDTH - 2, flexDirection: 'column', flexShrink: 0 },
+      tabs,
+      tab === 'git' && !collapsed ? body : null,
+      h(FilesPanel, { active: tab === 'files' && !collapsed, dir, slots: maxHeight - 1, t,
+        openFile, refresh: filesRefreshRef, notice, onFocus: setSearchFocused }))
   }
 
   defineWidgetApp({
     id: 'git-sidebar',
-    help: 'git status sidebar (arg: project path; default: Hermes session directory)',
+    help: 'Git / Files sidebar with fzf search (default: Hermes session directory)',
     mode: 'ambient',
     zone: 'top-right',
     width: WIDTH,

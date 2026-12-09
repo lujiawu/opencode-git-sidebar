@@ -51,7 +51,7 @@ mkdir -p "${HERMES_HOME:-$HOME/.hermes}/tui-widgets"
 ln -s "$PWD/hermes/git-sidebar.mjs" "${HERMES_HOME:-$HOME/.hermes}/tui-widgets/git-sidebar.mjs"
 ```
 
-保留仓库和这个符号链接：widget 通过相对导入复用 `git-status.js`，不能只复制 `.mjs`。已有同名文件时，先检查其内容再决定替换。
+保留仓库和这个符号链接：widget 通过相对导入使用 `git-status.js`、`hermes/files.mjs` 和 `hermes/pagination.mjs`，不能只复制入口 `.mjs`。已有同名文件时，先检查其内容再决定替换。
 
 在 Hermes TUI 输入：
 
@@ -60,13 +60,19 @@ ln -s "$PWD/hermes/git-sidebar.mjs" "${HERMES_HOME:-$HOME/.hermes}/tui-widgets/g
 /git-sidebar /absolute/path/to/project
 ```
 
-`loaded:` 应列出 `git-sidebar.mjs`（以及它注册的第二个 app `git-sidebar-diff`）。卡片停靠在对话右上侧 rail（预留约 44 列宽，正文绕排），不占用键盘；再次 `/git-sidebar` 关闭。默认不自动打开。编辑仓库内源码后，TUI 的文件监听可能不会跟随软链目标更新，需在 TUI 内 `/widgets-reload` 重新加载，再关闭并重开卡片。
+`loaded:` 应列出 `git-sidebar.mjs`（并注册 `git-sidebar-diff`、`git-sidebar-input`）。卡片停靠在对话右上侧 rail（预留约 44 列宽，正文绕排），默认不占用键盘；再次 `/git-sidebar` 关闭。默认不自动打开。编辑仓库内源码后，TUI 的文件监听可能不会跟随软链目标更新，需在 TUI 内 `/widgets-reload` 重新加载，再关闭并重开卡片。
 
-卡片高度随终端行数自适应（`max(10, rows - 14)`，内部高度再减 4），可见文件数按剩余行数动态计算，超出时在末行显示 `… +N files`。标题 `▼/▶` 折叠整卡，`↻` 立即刷新；目录按 OpenCode 的树形方式显示，单子目录链自动合并，点 `▾/▸` 折叠目录。点文件整行打开独立 diff modal（宽度 `min(90, cols-8)`，`↑↓/PgUp/PgDn` 翻页，`Esc/q/Enter` 关闭）；点行尾 `↗` 用 `xdg-open` 打开该文件。折叠状态保存在当前 widget 实例内，关闭或重载后重置。每 5 秒异步刷新，关闭时停止轮询；加载、正常、错误态保持相同高度，颜色随 Hermes 主题变化。
+侧栏无边框，按实际内容高度显示，折叠目录或整卡后随之收缩。`Git / Files` 切换变更树和文件浏览；`▼/▶` 折叠整卡，`↻` 刷新当前 Tab。两个 Tab 均按终端高度分页，超出一屏显示 `‹ 上一页  1/N  下一页 ›`，只有一页时隐藏；切换 Tab 保留各自浏览位置，刷新、折叠和终端缩放后自动修正到有效页。高度预算为 `max(5, rows - 10)`，包含 Tab、状态或搜索框及分页栏。点变更文件打开独立 diff modal（`↑↓/PgUp/PgDn` 翻页，`Esc/q/Enter` 关闭）。Git 每 5 秒异步刷新，关闭时停止轮询；颜色随 Hermes 主题变化。
+
+顶部 Git / Files Tab 使用等宽点击区域，`↻` 固定右对齐。Git 的分支、同步状态和文件数位于第二行；Hunk 在该行右侧显示，概览过长时截断，为按钮保留空间。
+
+Files 首次打开时异步扫描当前目录及子目录，包含隐藏文件、未跟踪和被忽略的文件，跳过 `.git` 和符号链接；搜索为空时显示文件树，输入关键词后改为相对路径结果列表并回到第一页。点击搜索框获取键盘，使用本机 `fzf` 模糊匹配及排序；支持 `↑↓/PgUp/PgDn` 选择并带动翻页、左右移动输入光标、退格、`Ctrl+U` 清空、`Enter` 在浏览器打开文件，`Esc` 返回聊天输入。输入中的 `q` 是普通字符。搜索焦点由一个不显示界面的 modal 接收，不增加搜索弹窗、不修改宿主 SDK；获焦期间宿主暂时隐藏聊天输入区，切换 Tab 或折叠前先按 `Esc`。扫描警告和打开失败提示独立于分页栏显示；当前 SDK 不支持侧栏滚轮路由。切换 Tab 保留搜索和折叠状态，关闭或重载后重置。文件索引只在首次进入或手动刷新时扫描；缺少 `fzf` 时文件树仍可用，搜索会显示错误。
+
+Files 点文件或两个 Tab 的行尾 `↗`，通过系统默认浏览器打开本机只读预览。预览服务仅监听 `127.0.0.1`、使用随机访问令牌，并在读取前校验已打开文件的真实路径：Files 限于当前目录，Git 限于仓库根目录；文本和 HTML 均转义显示源码，大文本限量预览，二进制文件下载。关闭侧栏后所有预览服务关闭，已有浏览器地址随之失效。浏览器预览需要 Linux `/proc/self/fd`、图形桌面及可用的 `xdg-open`。
 
 路径参数可含空格，直接输入完整路径，无需加引号。不传参数时使用当前 Hermes 会话启动时记录的目录：从 `HERMES_TUI_ACTIVE_SESSION_FILE` 指向的 session id 查 `state.db` 的 `sessions.cwd`，读不到时退回 `HERMES_TUI_CWD`，再退回 `process.cwd()`。它不会自动跟随会话内的 `cd`；要看别的项目请显式传绝对路径。仓库子目录只显示该目录下的变更，文件路径仍相对仓库根。
 
-Hermes 版提供状态列表、目录折叠、只读 diff 弹窗和 Herdr Hunk 按钮；Hunk 仅在 `HERDR_ENV=1` 且存在 `HERDR_WORKSPACE_ID` 时显示。diff 数据来自 `git diff --unified=3`（暂存变更回退 `--cached`，未跟踪文件用 `--no-index /dev/null`）；干净的已跟踪文件显示 `no diff`，超过 1MB 或 2000 行时提示改用宿主 viewer。`↗` 需要图形桌面环境，headless 环境会显示打开失败提示。非 git 目录、命令超时（10 秒）、输出超过 4MB 等错误会显示在卡片中，并继续重试。若加载失败，检查 `~/.hermes/logs/tui_gateway_crash.log`。
+Hunk 仅在 `HERDR_ENV=1` 且存在 `HERDR_WORKSPACE_ID` 时显示。diff 数据来自 `git diff --unified=3`（暂存变更回退 `--cached`，未跟踪文件用 `--no-index /dev/null`）；超过 1MB 或 2000 行时提示改用宿主 viewer。非 Git 目录仍可使用 Files，Git Tab 显示错误并定时重试。若加载失败，检查 `~/.hermes/logs/tui_gateway_crash.log`。
 
 ## 开发
 
@@ -74,7 +80,7 @@ Hermes 版提供状态列表、目录折叠、只读 diff 弹窗和 Herdr Hunk �
 npm test
 ```
 
-测试覆盖 `git-status.js` 的解析分支（含真实的 porcelain v2 记录样本）。`tui.tsx` 的渲染与面板交互需要开 TUI 手测；排障时可设 `GIT_SIDEBAR_LOG=/path/to/log` 打开渲染埋点（默认关闭，不产生任何文件写入）。
+测试覆盖 Git 状态解析、文件扫描、fzf 搜索及本机浏览器预览服务；实际 fzf 测试在未安装时跳过。侧栏渲染与面板交互需要开 TUI 手测；排障时可设 `GIT_SIDEBAR_LOG=/path/to/log` 打开 OpenCode 渲染埋点（默认关闭，不产生任何文件写入）。
 
 ## 文件
 
@@ -84,6 +90,10 @@ npm test
 | `git-status.js` | porcelain v2 解析与目录树构建 |
 | `git-status.test.js` | 解析测试 |
 | `hermes/git-sidebar.mjs` | Hermes widget：`git-sidebar` 状态 rail + `git-sidebar-diff` 弹窗，无参数时读取会话启动目录，与 OpenCode 共用状态解析器 |
+| `hermes/files.mjs` | 当前目录文件索引、fzf 搜索与本机只读预览服务 |
+| `hermes/files.test.mjs` | 文件扫描、搜索、预览边界与生命周期测试 |
+| `hermes/pagination.mjs` | Git / Files 共用的分页和高度预算规则 |
+| `hermes/pagination.test.mjs` | 单页、多页、页码修正与条目覆盖测试 |
 
 ## License
 
