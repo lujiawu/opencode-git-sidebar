@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { fileTree, parseStatus } from '../git-status.js'
 import { scanFiles, searchFiles } from './files.mjs'
 import { paginate } from './pagination.mjs'
+import { quickCommit } from './git-commit.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -436,6 +437,7 @@ export default function register(sdk) {
     const [collapsed, setCollapsed] = React.useState(false)
     const [folded, setFolded] = React.useState(() => new Set())
     const [hunkBusy, setHunkBusy] = React.useState(false)
+    const [commitBusy, setCommitBusy] = React.useState(false)
     const [tab, setTab] = React.useState('git')
     const [searchFocused, setSearchFocused] = React.useState(false)
     const [gitPage, setGitPage] = React.useState(0)
@@ -449,6 +451,19 @@ export default function register(sdk) {
     }, [])
 
     const showNotice = message => { if (alive.current) setNotice(message) }
+    const doCommit = async () => {
+      if (commitBusy || phase.kind !== 'ready') return
+      setCommitBusy(true)
+      try {
+        const result = await quickCommit(dir, phase.status)
+        if (result.ok) {
+          showNotice('committed')
+          refreshRef.current()
+        } else showNotice(result.reason === 'no changes' ? 'no changes' : `commit failed: ${result.reason}`)
+      } finally {
+        if (alive.current) setCommitBusy(false)
+      }
+    }
     const openHunk = async () => {
       if (hunkBusy || !process.env.HERDR_WORKSPACE_ID) return
       setHunkBusy(true)
@@ -556,6 +571,8 @@ export default function register(sdk) {
       body = [h(Box, { key: 'sync', flexDirection: 'row', columnGap: 1, width: '100%' },
         h(Box, { flexGrow: 1, flexShrink: 1 },
           line(notice || `${status.branch} · ${sync(status)} · ${status.files.length} files`)),
+        h(Box, { width: 7, flexShrink: 0, justifyContent: 'flex-end', columnGap: 1, onClick: click(doCommit, true) },
+          h(Text, { color: t.color.muted }, commitBusy ? '⋯' : 'Commit')),
         process.env.HERDR_ENV === '1' && process.env.HERDR_WORKSPACE_ID
           ? h(Box, { width: 4, flexShrink: 0, justifyContent: 'flex-end', onClick: click(openHunk, true) },
             h(Text, { color: t.color.muted }, hunkBusy ? '⋯' : 'Hunk')) : null),

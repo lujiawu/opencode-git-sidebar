@@ -10,6 +10,7 @@
 - 点目录名折叠/展开；状态色区分新增、删除与修改
 - **点文件行 → 在会话面板里看该文件的 diff**（只读）。取数走宿主 SDK 的 `client.vcs.diff`，渲染用 opentui 原生 `<diff>`（行号 + 增删配色），放在 `scrollbox` 里滚轮滚动；面板只有 文件名/计数、diff、一行提示，`Esc` 关闭
 - 自动刷新：监听 `file.edited`、`file.watcher.updated`、`session.idle`、`session.execution.succeeded`、`vcs.branch.updated`；500ms 前沿节流 + 尾随补一次，另有 15s 兜底轮询
+- 头部 `Commit` 按钮：无确认，对当前目录执行 `git add -A -- .` 并以简短摘要提交，例如 `feat: add 8 files`；无改动时提示 `no changes`
 - 头部 `Hunk` 按钮（仅在 Herdr 环境内显示）：一键在当前 Herdr workspace 新建 tab 跑 `hunk diff`，hunk 退出后 tab 自动关闭
 - 解析 `git status --porcelain=v2 --branch -z`，正确处理重命名与合并冲突记录；会话目录是仓库子目录时只显示该目录内的变更（路径仍相对仓库根）
 - 折叠与 diff 面板都用「按下 + 抬起同一目标」判定，所以在可滚动侧边栏里拖拽不会误触发
@@ -71,6 +72,8 @@ Files 首次打开时异步扫描当前目录及子目录，包含隐藏文件�
 Files 点文件或两个 Tab 的行尾 `↗`，将文件绝对路径转为 `file://` URL。未设置 `BROWSER` 时，通过本机 Chrome 的 CDP 端口 `127.0.0.1:9222` 在**当前 Chrome 实例**中新开标签页；CDP 不可用时显示提示。设置 `BROWSER` 则改用指定命令打开，适合自定义浏览器。路径限制在当前目录（Git Tab 为仓库根目录）内。不再启动本地 HTTP 服务或做内容转义预览，HTML/脚本文件由浏览器按 `file://` 规则处理。
 
 路径参数可含空格，直接输入完整路径，无需加引号。不传参数时使用当前 Hermes 会话启动时记录的目录：从 `HERMES_TUI_ACTIVE_SESSION_FILE` 指向的 session id 查 `state.db` 的 `sessions.cwd`，读不到时退回 `HERMES_TUI_CWD`，再退回 `process.cwd()`。它不会自动跟随会话内的 `cd`；要看别的项目请显式传绝对路径。仓库子目录只显示该目录下的变更，文件路径仍相对仓库根。
+
+`Commit` 按钮只作用于当前目录：暂存该目录下所有改动后提交，提交信息按变更数量和类型自动生成为 `feat: add N files` / `chore: remove N files` / `chore: update N files (A added, D removed)`，长度封顶 60 字符且不列文件名；执行期间按钮显示 `⋯`，结果在侧栏提示。它不运行测试或 lint，不处理提交失败后的回滚。
 
 Hunk 仅在 `HERDR_ENV=1` 且存在 `HERDR_WORKSPACE_ID` 时显示。diff 数据来自 `git diff --unified=3`（暂存变更回退 `--cached`，未跟踪文件用 `--no-index /dev/null`）；超过 1MB 或 2000 行时提示改用宿主 viewer。非 Git 目录仍可使用 Files，Git Tab 显示错误并定时重试。若加载失败，检查 `~/.hermes/logs/tui_gateway_crash.log`。
 
