@@ -5,7 +5,7 @@
   "description": "OpenCode TUI plugin: a collapsible git status file tree in the session sidebar.",
   "license": "MIT",
   "scripts": {
-    "test": "node --test git-status.test.js hermes/*.test.mjs"
+    "test": "node --test git-status.test.js browser.test.mjs hermes/*.test.mjs"
   },
   "exports": { "./tui": "./tui.tsx" }
 }

@@ -10,7 +10,8 @@
 - 点目录名折叠/展开；状态色区分新增、删除与修改
 - **点文件行 → 在会话面板里看该文件的 diff**（只读）。取数走宿主 SDK 的 `client.vcs.diff`，渲染用 opentui 原生 `<diff>`（行号 + 增删配色），放在 `scrollbox` 里滚轮滚动；面板只有 文件名/计数、diff、一行提示，`Esc` 关闭
 - 自动刷新：监听 `file.edited`、`file.watcher.updated`、`session.idle`、`session.execution.succeeded`、`vcs.branch.updated`；500ms 前沿节流 + 尾随补一次，另有 15s 兜底轮询
-- 头部 `Commit` 按钮：无确认，对当前目录执行 `git add -A -- .` 并以简短摘要提交，例如 `feat: add 8 files`；无改动时提示 `no changes`
+- 头部 `Commit` 按钮（OpenCode / Hermes 均有）：无确认，对当前目录执行 `git add -A -- .` 并以简短摘要提交，例如 `feat: add 8 files`；无改动时提示 `no changes`
+- OpenCode 侧文件行尾 `↗`：用本机 Chrome CDP（同 Hermes）在浏览器打开该文件；点击文件主体仍打开 diff，不变
 - 头部 `Hunk` 按钮（仅在 Herdr 环境内显示）：一键在当前 Herdr workspace 新建 tab 跑 `hunk diff`，hunk 退出后 tab 自动关闭
 - 解析 `git status --porcelain=v2 --branch -z`，正确处理重命名与合并冲突记录；会话目录是仓库子目录时只显示该目录内的变更（路径仍相对仓库根）
 - 折叠与 diff 面板都用「按下 + 抬起同一目标」判定，所以在可滚动侧边栏里拖拽不会误触发
@@ -83,16 +84,19 @@ Hunk 仅在 `HERDR_ENV=1` 且存在 `HERDR_WORKSPACE_ID` 时显示。diff 数据
 npm test
 ```
 
-测试覆盖 Git 状态解析、文件扫描 / Git ignore、fzf 搜索；实际 fzf 测试在未安装时跳过。侧栏渲染与面板交互需要开 TUI 手测；排障时可设 `GIT_SIDEBAR_LOG=/path/to/log` 打开 OpenCode 渲染埋点（默认关闭，不产生任何文件写入）。
+测试覆盖 Git 状态解析、文件扫描 / Git ignore、fzf 搜索、快捷提交与浏览器 CDP 逻辑；实际 fzf 测试在未安装时跳过。侧栏渲染与面板交互需要开 TUI 手测；排障时可设 `GIT_SIDEBAR_LOG=/path/to/log` 打开 OpenCode 渲染埋点（默认关闭，不产生任何文件写入）。
 
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
-| `tui.tsx` | 侧边栏组件（注册到 `sidebar.content`）与 diff 面板（注册到 `session.panel`） |
+| `tui.tsx` | 侧边栏组件（注册到 `sidebar.content`）与 diff 面板（注册到 `session.panel`）：Git 树、Commit 按钮、文件行 `↗` 浏览器入口 |
+| `browser.mjs` | OpenCode 专用：用 Chrome CDP 在浏览器打开本地文件（与 Hermes 逻辑重复，待统一） |
+| `browser.test.mjs` | 浏览器 CDP 打开逻辑测试 |
 | `git-status.js` | porcelain v2 解析与目录树构建 |
 | `git-status.test.js` | 解析测试 |
 | `hermes/git-sidebar.mjs` | Hermes widget：`git-sidebar` 状态 rail + `git-sidebar-diff` 弹窗，无参数时读取会话启动目录，与 OpenCode 共用状态解析器 |
+| `hermes/git-commit.mjs` | 快捷提交的生成信息与 add/commit 执行（OpenCode 复用） |
 | `hermes/files.mjs` | 当前目录文件索引（遵循 Git ignore）与 fzf 搜索 |
 | `hermes/files.test.mjs` | 文件扫描、Git ignore、fzf 搜索测试 |
 | `hermes/pagination.mjs` | Git / Files 共用的分页和高度预算规则 |

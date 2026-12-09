@@ -1,9 +1,13 @@
 /** @jsxImportSource @opentui/solid */
-import { execFile } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { appendFileSync } from "node:fs"
 import process from "node:process"
+import { resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { fileTree, parseStatus } from "./git-status.js"
+import { quickCommit } from "./hermes/git-commit.mjs"
+import { openInBrowser } from "./browser.mjs"
 
 // Opt-in diagnostics: set GIT_SIDEBAR_LOG=/path/to/file to trace panel renders.
 const LOG = process.env.GIT_SIDEBAR_LOG
@@ -54,7 +58,7 @@ function DiffView(props: { context: any; panel: any }) {
   </box>
 }
 
-function Tree(props: { node: any; path: string; depth: number; collapsed: Set<string>; toggle: (path: string) => void; open: (path: string) => void; theme: any }) {
+function Tree(props: { node: any; path: string; depth: number; collapsed: Set<string>; toggle: (path: string) => void; open: (path: string) => void; browse: (path: string) => void; theme: any }) {
   const directories = () => [...props.node.dirs.entries()].sort(([a], [b]) => (a as string).localeCompare(b as string))
   return <box>
     <For each={directories()}>{([first, firstNode]: any) => {
@@ -72,12 +76,15 @@ function Tree(props: { node: any; path: string; depth: number; collapsed: Set<st
       const closed = () => props.collapsed.has(key)
       return <box>
         <text fg={props.theme.text.base} wrapMode="none" truncate onMouseUp={(e: any) => { e.stopPropagation(); props.toggle(key) }}>{" ".repeat(Math.min(props.depth, 3))}{closed() ? "▸" : "▾"} {safe(label)}</text>
-        <Show when={!closed()}><Tree node={target} path={key} depth={props.depth + 1} collapsed={props.collapsed} toggle={props.toggle} open={props.open} theme={props.theme} /></Show>
+        <Show when={!closed()}><Tree node={target} path={key} depth={props.depth + 1} collapsed={props.collapsed} toggle={props.toggle} open={props.open} browse={props.browse} theme={props.theme} /></Show>
       </box>
     }}</For>
     <For each={[...props.node.files].sort((a: any, b: any) => a.name.localeCompare(b.name))}>{(file: any) => {
       const full = props.path ? `${props.path}/${file.name}` : file.name
-      return <text fg={props.theme.text.muted} wrapMode="none" truncate onMouseUp={(e: any) => { e.stopPropagation(); props.open(full) }}>{" ".repeat(Math.min(props.depth, 3))}<span style={{ fg: file.status.includes("D") ? props.theme.diff.text.removed : file.status.includes("A") || file.status === "?" ? props.theme.diff.text.added : props.theme.text.base }}>{file.status}</span> {safe(file.name)}</text>
+      return <box flexDirection="row" width="100%">
+        <text fg={props.theme.text.muted} wrapMode="none" truncate flexGrow={1} flexShrink={1} onMouseUp={(e: any) => { e.stopPropagation(); props.open(full) }}>{" ".repeat(Math.min(props.depth, 3))}<span style={{ fg: file.status.includes("D") ? props.theme.diff.text.removed : file.status.includes("A") || file.status === "?" ? props.theme.diff.text.added : props.theme.text.base }}>{file.status}</span> {safe(file.name)}</text>
+        <text fg={props.theme.text.muted} wrapMode="none" flexShrink={0} onMouseUp={(e: any) => { e.stopPropagation(); props.browse(full) }}> ↗</text>
+      </box>
     }}</For>
   </box>
 }
@@ -86,15 +93,25 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
   const [status, setStatus] = createSignal<ReturnType<typeof parseStatus> | null>(null)
   const [collapsed, setCollapsed] = createSignal(collapsedByKey.get(props.sessionID) ?? new Set<string>())
   const [hunkBusy, setHunkBusy] = createSignal(false)
+  const [commitBusy, setCommitBusy] = createSignal(false)
+  const [flash, setFlash] = createSignal("")
   const tree = createMemo(() => fileTree(status()?.files ?? []))
   let timer: ReturnType<typeof setTimeout> | undefined
+  let flashTimer: ReturnType<typeof setTimeout> | undefined
+  const showFlash = (message: string) => {
+    setFlash(message)
+    clearTimeout(flashTimer)
+    flashTimer = setTimeout(() => setFlash(""), 3000)
+  }
+  const directoryOf = () =>
+    props.context.data.session.get(props.sessionID)?.location?.directory
+    ?? props.context.data.location.default()?.directory
   let generation = 0
   let lastRefreshAt = 0
   let disposed = false
 
   const refresh = () => {
-    const directory = props.context.data.session.get(props.sessionID)?.location?.directory
-      ?? props.context.data.location.default()?.directory
+    const directory = directoryOf()
     log("refresh", "sessionID=", props.sessionID, "directory=", directory ?? "<none>")
     if (!directory) return
     const current = ++generation
@@ -132,6 +149,35 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
       setHunkBusy(false)
     }
   }
+  const doCommit = async () => {
+    const directory = directoryOf()
+    const current = status()
+    if (commitBusy() || !directory || !current) return
+    setCommitBusy(true)
+    try {
+      const result = await quickCommit(directory, current)
+      showFlash(result.ok ? "committed" : result.reason === "no changes" ? "no changes" : `commit failed: ${result.reason}`)
+      if (result.ok) refresh()
+    } catch (error: any) {
+      showFlash(`commit failed: ${error?.message ?? error}`)
+    } finally {
+      setCommitBusy(false)
+    }
+  }
+  const browseFile = (path: string) => {
+    const directory = directoryOf()
+    if (!directory) return
+    let root = directory
+    try {
+      root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+        cwd: directory, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || directory
+    } catch {}
+    openInBrowser(pathToFileURL(resolve(root, path)).href, message => {
+      log("browser failed", message)
+      showFlash(message)
+    })
+  }
   const schedule = () => {
     // Leading edge + one trailing call. A pure trailing debounce is starved while the
     // agent keeps writing, so the tree can go 15s stale before session.idle saves it.
@@ -166,6 +212,7 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
   onCleanup(() => {
     disposed = true
     clearTimeout(timer)
+    clearTimeout(flashTimer)
     clearInterval(interval)
     stop()
   })
@@ -205,14 +252,15 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
   return <Show when={status()}>{(value) => <box>
     <box flexDirection="row">
       <text fg={props.context.theme.text.base} wrapMode="none" truncate onMouseUp={(e: any) => { e.stopPropagation(); toggleSection() }}><b>{props.prefs.expanded ? "▼" : "▶"} Git · {safe(value().branch)}</b></text>
+      <text fg={props.context.theme.text.muted} onMouseDown={doCommit}>{commitBusy() ? " ⋯" : " Commit"}</text>
       <text fg={props.context.theme.text.muted} onMouseDown={refresh}>{" ↻"}</text>
       <Show when={process.env.HERDR_ENV === "1" && process.env.HERDR_WORKSPACE_ID}>
         <text fg={props.context.theme.text.muted} wrapMode="none" onMouseDown={openHunk}>{hunkBusy() ? " ⋯" : " Hunk"}</text>
       </Show>
     </box>
-    <text fg={props.context.theme.text.muted} wrapMode="none" truncate>{sync(value())} · {value().files.length} files</text>
+    <text fg={props.context.theme.text.muted} wrapMode="none" truncate>{flash() || `${sync(value())} · ${value().files.length} files`}</text>
     <Show when={props.prefs.expanded && value().files.length > 0}>
-      <Tree node={tree()} path="" depth={0} collapsed={collapsed()} toggle={toggle} open={openDiff} theme={props.context.theme} />
+      <Tree node={tree()} path="" depth={0} collapsed={collapsed()} toggle={toggle} open={openDiff} browse={browseFile} theme={props.context.theme} />
     </Show>
   </box>}</Show>
 }
