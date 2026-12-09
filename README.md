@@ -66,9 +66,9 @@ ln -s "$PWD/hermes/git-sidebar.mjs" "${HERMES_HOME:-$HOME/.hermes}/tui-widgets/g
 
 顶部 Git / Files Tab 使用等宽点击区域，`↻` 固定右对齐。Git 的分支、同步状态和文件数位于第二行；Hunk 在该行右侧显示，概览过长时截断，为按钮保留空间。
 
-Files 首次打开时异步扫描当前目录及子目录，包含隐藏文件、未跟踪和被忽略的文件，跳过 `.git` 和符号链接；搜索为空时显示文件树，输入关键词后改为相对路径结果列表并回到第一页。点击搜索框获取键盘，使用本机 `fzf` 模糊匹配及排序；支持 `↑↓/PgUp/PgDn` 选择并带动翻页、左右移动输入光标、退格、`Ctrl+U` 清空、`Enter` 在浏览器打开文件，`Esc` 返回聊天输入。输入中的 `q` 是普通字符。搜索焦点由一个不显示界面的 modal 接收，不增加搜索弹窗、不修改宿主 SDK；获焦期间宿主暂时隐藏聊天输入区，切换 Tab 或折叠前先按 `Esc`。扫描警告和打开失败提示独立于分页栏显示；当前 SDK 不支持侧栏滚轮路由。切换 Tab 保留搜索和折叠状态，关闭或重载后重置。文件索引只在首次进入或手动刷新时扫描；缺少 `fzf` 时文件树仍可用，搜索会显示错误。
+Files 首次打开时异步扫描当前目录及子目录，包含隐藏文件和未跟踪文件，按 Git ignore 规则跳过被忽略的文件及 `.git` 内部，符号链接目录不递归；非 Git 目录列出全部文件。搜索为空时显示文件树，输入关键词后改为相对路径结果列表并回到第一页。点击搜索框获取键盘，使用本机 `fzf` 模糊匹配及排序；支持 `↑↓/PgUp/PgDn` 选择并带动翻页、左右移动输入光标、退格、`Ctrl+U` 清空、`Enter` 在浏览器打开文件，`Esc` 返回聊天输入。输入中的 `q` 是普通字符。搜索焦点由一个不显示界面的 modal 接收，不增加搜索弹窗、不修改宿主 SDK；获焦期间宿主暂时隐藏聊天输入区，切换 Tab 或折叠前先按 `Esc`。扫描警告和打开失败提示独立于分页栏显示；当前 SDK 不支持侧栏滚轮路由。切换 Tab 保留搜索和折叠状态，关闭或重载后重置。文件索引只在首次进入或手动刷新时扫描；缺少 `fzf` 时文件树仍可用，搜索会显示错误。
 
-Files 点文件或两个 Tab 的行尾 `↗`，通过系统默认浏览器打开本机只读预览。预览服务仅监听 `127.0.0.1`、使用随机访问令牌，并在读取前校验已打开文件的真实路径：Files 限于当前目录，Git 限于仓库根目录；文本和 HTML 均转义显示源码，大文本限量预览，二进制文件下载。关闭侧栏后所有预览服务关闭，已有浏览器地址随之失效。浏览器预览需要 Linux `/proc/self/fd`、图形桌面及可用的 `xdg-open`。
+Files 点文件或两个 Tab 的行尾 `↗`，将文件绝对路径转为 `file://` URL。未设置 `BROWSER` 时，通过本机 Chrome 的 CDP 端口 `127.0.0.1:9222` 在**当前 Chrome 实例**中新开标签页；CDP 不可用时显示提示。设置 `BROWSER` 则改用指定命令打开，适合自定义浏览器。路径限制在当前目录（Git Tab 为仓库根目录）内。不再启动本地 HTTP 服务或做内容转义预览，HTML/脚本文件由浏览器按 `file://` 规则处理。
 
 路径参数可含空格，直接输入完整路径，无需加引号。不传参数时使用当前 Hermes 会话启动时记录的目录：从 `HERMES_TUI_ACTIVE_SESSION_FILE` 指向的 session id 查 `state.db` 的 `sessions.cwd`，读不到时退回 `HERMES_TUI_CWD`，再退回 `process.cwd()`。它不会自动跟随会话内的 `cd`；要看别的项目请显式传绝对路径。仓库子目录只显示该目录下的变更，文件路径仍相对仓库根。
 
@@ -80,7 +80,7 @@ Hunk 仅在 `HERDR_ENV=1` 且存在 `HERDR_WORKSPACE_ID` 时显示。diff 数据
 npm test
 ```
 
-测试覆盖 Git 状态解析、文件扫描、fzf 搜索及本机浏览器预览服务；实际 fzf 测试在未安装时跳过。侧栏渲染与面板交互需要开 TUI 手测；排障时可设 `GIT_SIDEBAR_LOG=/path/to/log` 打开 OpenCode 渲染埋点（默认关闭，不产生任何文件写入）。
+测试覆盖 Git 状态解析、文件扫描 / Git ignore、fzf 搜索；实际 fzf 测试在未安装时跳过。侧栏渲染与面板交互需要开 TUI 手测；排障时可设 `GIT_SIDEBAR_LOG=/path/to/log` 打开 OpenCode 渲染埋点（默认关闭，不产生任何文件写入）。
 
 ## 文件
 
@@ -90,8 +90,8 @@ npm test
 | `git-status.js` | porcelain v2 解析与目录树构建 |
 | `git-status.test.js` | 解析测试 |
 | `hermes/git-sidebar.mjs` | Hermes widget：`git-sidebar` 状态 rail + `git-sidebar-diff` 弹窗，无参数时读取会话启动目录，与 OpenCode 共用状态解析器 |
-| `hermes/files.mjs` | 当前目录文件索引、fzf 搜索与本机只读预览服务 |
-| `hermes/files.test.mjs` | 文件扫描、搜索、预览边界与生命周期测试 |
+| `hermes/files.mjs` | 当前目录文件索引（遵循 Git ignore）与 fzf 搜索 |
+| `hermes/files.test.mjs` | 文件扫描、Git ignore、fzf 搜索测试 |
 | `hermes/pagination.mjs` | Git / Files 共用的分页和高度预算规则 |
 | `hermes/pagination.test.mjs` | 单页、多页、页码修正与条目覆盖测试 |
 

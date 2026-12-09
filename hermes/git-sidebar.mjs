@@ -2,9 +2,10 @@ import { execFile, execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { fileTree, parseStatus } from '../git-status.js'
-import { createFilePreview, scanFiles, searchFiles } from './files.mjs'
+import { scanFiles, searchFiles } from './files.mjs'
 import { paginate } from './pagination.mjs'
 
 const require = createRequire(import.meta.url)
@@ -59,9 +60,36 @@ function repoRoot(dir) {
   }
 }
 
-function openWithSystem(file, onNotice) {
+export function openInRunningChrome(file, onNotice) {
+  let ws
+  const done = error => {
+    ws?.close()
+    if (error) onNotice?.(`CDP open failed: ${error.message}`)
+  }
+  const timer = setTimeout(() => done(new Error('CDP timed out')), 3000)
+  timer.unref?.()
+  ;(async () => {
+    const version = await (await fetch('http://127.0.0.1:9222/json/version')).json()
+    ws = new WebSocket(version.webSocketDebuggerUrl)
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url: file } }))
+    ws.onerror = () => done(new Error('CDP socket error'))
+    ws.onmessage = event => {
+      clearTimeout(timer)
+      const message = JSON.parse(event.data)
+      done(message.error ? new Error(message.error.message) : null)
+    }
+  })().catch(error => { clearTimeout(timer); done(error) })
+}
+
+export function openWithSystem(file, onNotice) {
+  const browser = process.env.BROWSER?.trim()
+  if (!browser) {
+    openInRunningChrome(file, onNotice)
+    return
+  }
+  const [command, ...args] = browser.split(/\s+/)
   try {
-    const child = execFile('xdg-open', [file], { timeout: 5000 }, error => {
+    const child = execFile(command, [...args, file], { timeout: 5000 }, error => {
       if (error) onNotice?.(`open failed: ${error.message}`)
     })
     child.unref()
@@ -413,16 +441,11 @@ export default function register(sdk) {
     const [gitPage, setGitPage] = React.useState(0)
     const refreshRef = React.useRef(() => {})
     const filesRefreshRef = React.useRef(() => {})
-    const preview = React.useRef(null)
     const alive = React.useRef(true)
 
     React.useEffect(() => {
       alive.current = true
-      return () => {
-        alive.current = false
-        for (const service of preview.current?.values() || []) void service.close()
-        preview.current = null
-      }
+      return () => { alive.current = false }
     }, [])
 
     const showNotice = message => { if (alive.current) setNotice(message) }
@@ -493,12 +516,13 @@ export default function register(sdk) {
     const line = (text, color = t.color.muted, key) =>
       h(Text, { key, color, wrap: 'truncate-end' }, safe(text) || ' ')
     const openDiff = file => sdk.openWidget(diffApp, { dir, root, path: file.path, untracked: file.status === '?', offset: 0 })
-    const openFile = async (path, base = dir) => {
+    const openFile = (path, base = dir) => {
       try {
-        preview.current ||= new Map()
-        if (!preview.current.has(base)) preview.current.set(base, createFilePreview(base))
-        const url = await preview.current.get(base).url(path)
-        if (alive.current) openWithSystem(url, showNotice)
+        const root = resolve(base)
+        const target = resolve(root, path)
+        const rel = relative(root, target)
+        if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error('path outside current directory')
+        if (alive.current) openWithSystem(pathToFileURL(target).href, showNotice)
       } catch (error) { showNotice(`open failed: ${error.message}`) }
     }
     const tabs = h(Box, { key: 'tabs', flexDirection: 'row', columnGap: 1, width: '100%' },
