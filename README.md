@@ -12,7 +12,7 @@
 - 自动刷新：监听 `file.edited`、`file.watcher.updated`、`session.idle`、`session.execution.succeeded`、`vcs.branch.updated`；500ms 前沿节流 + 尾随补一次，另有 15s 兜底轮询
 - 头部 `Commit` 按钮（OpenCode / Hermes 均有）：无确认，对当前目录执行 `git add -A -- .` 并以简短摘要提交，例如 `feat: add 8 files`；无改动时提示 `no changes`
 - OpenCode 侧文件行尾 `↗`：用本机 Chrome CDP（同 Hermes）在浏览器打开该文件；点击文件主体仍打开 diff，不变
-- 头部 `Hunk` 按钮（仅在 Herdr 环境内显示）：一键在当前 Herdr workspace 新建 tab 跑 `hunk diff`，hunk 退出后 tab 自动关闭
+- 头部 `Hunk` 按钮（仅在 Herdr 环境内显示）：一键在当前 Herdr workspace 新建 tab 跑 `hunk diff`（工作区无改动时跑 `hunk show` 看最近一次 commit），hunk 退出后 tab 自动关闭
 - 解析 `git status --porcelain=v2 --branch -z`，正确处理重命名与合并冲突记录；会话目录是仓库子目录时只显示该目录内的变更（路径仍相对仓库根）
 - 折叠与 diff 面板都用「按下 + 抬起同一目标」判定，所以在可滚动侧边栏里拖拽不会误触发
 

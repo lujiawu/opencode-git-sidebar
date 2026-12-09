@@ -476,7 +476,8 @@ export default function register(sdk) {
           '--workspace', process.env.HERDR_WORKSPACE_ID, '--cwd', dir,
           '--label', `hunk:${dir.split('/').pop() || dir}`, '--focus'])).result
         const back = process.env.HERDR_TAB_ID ? `herdr tab focus ${quote(process.env.HERDR_TAB_ID)}; ` : ''
-        await run(['pane', 'run', pane.pane_id, `hunk diff; ${back}herdr tab close ${quote(tab.tab_id)}`])
+        const review = phase.kind === 'ready' && phase.status.files.length ? 'hunk diff' : 'hunk show'
+        await run(['pane', 'run', pane.pane_id, `${review}; ${back}herdr tab close ${quote(tab.tab_id)}`])
       } catch (error) {
         showNotice(`Hunk failed: ${error.message}`)
       } finally {

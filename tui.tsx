@@ -128,7 +128,8 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
   const run = (args: string[]) => new Promise<string>((resolve, reject) =>
     execFile("herdr", args, { timeout: 5000 }, (error, stdout) => (error ? reject(error) : resolve(stdout))))
   // One-click hunk review: create a tab in the current Herdr workspace, run
-  // `hunk diff` there, and the tab's shell closes the tab once hunk exits.
+  // `hunk diff` there (`hunk show` when the tree is clean), and the tab's shell
+  // closes the tab once hunk exits.
   // shortcut: failures only hit GIT_SIDEBAR_LOG, no user-facing toast yet.
   const openHunk = async () => {
     const workspace = process.env.HERDR_WORKSPACE_ID
@@ -142,7 +143,8 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
         await run(["tab", "create", "--workspace", workspace, "--cwd", directory, "--label", label, "--focus"])).result
       // close kills the shell running it, so the focus-back must come FIRST.
       const back = process.env.HERDR_TAB_ID ? `herdr tab focus ${process.env.HERDR_TAB_ID}; ` : ""
-      await run(["pane", "run", rootPane.pane_id, `hunk diff; ${back}herdr tab close ${tab.tab_id}`])
+      const review = status()?.files.length ? "hunk diff" : "hunk show"
+      await run(["pane", "run", rootPane.pane_id, `${review}; ${back}herdr tab close ${tab.tab_id}`])
     } catch (error) {
       log("hunk failed", error)
     } finally {
