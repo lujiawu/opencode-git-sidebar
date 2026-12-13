@@ -38,7 +38,7 @@ git clone https://github.com/lujiawu/opencode-git-sidebar.git ~/github/opencode-
 
 - diff 只读，不能在面板里暂存/撤销；需要逐 hunk 操作请用宿主内置视图（命令面板 `Open diff viewer`，或 `/diff`）。
 - 单文件 patch 超过 1MB 不在面板渲染，提示改用宿主 `Open diff viewer`。
-- `client.vcs.diff` 的 `working` 来源是否包含未跟踪文件未完全确认；取不到时面板显示提示而不是空白。
+- 未跟踪（未 add）文件由插件本地回退 `git diff --no-index /dev/null` 生成 diff；二进制新文件只显示一行 `Binary files differ`。
 - 未跟踪文件用 `--untracked-files=all`，超大仓库会慢；`git status` 超过 10s 或输出超过 4MB 时区块直接不显示，不报错。
 - 非 git 目录不渲染。
 

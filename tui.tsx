@@ -226,6 +226,24 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
     return next
   })
   const toggleSection = () => props.setPrefs((draft) => { draft.expanded = !draft.expanded })
+  // SDK `working` diff has no entry for untracked files; synthesize `git diff --no-index /dev/null`.
+  // shortcut: binary new files render as a single "Binary files differ" line.
+  const untrackedPatch = (path: string, directory: string) => new Promise<{ patch: string; additions: number; note: string }>((done) => {
+    let root = directory
+    try {
+      root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+        cwd: directory, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || directory
+    } catch {}
+    execFile("git", ["diff", "--no-color", "--unified=3", "--no-index", "/dev/null", resolve(root, path)],
+      { cwd: root, timeout: 10000, maxBuffer: 2 * DIFF_MAX }, (error, stdout) => {
+        // --no-index exits 1 simply because differences were found.
+        if (error && (error as any).code !== 1) return done({ patch: "", additions: 0, note: `git diff 失败：${error.message}` })
+        const patch = stdout || ""
+        const additions = patch.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++")).length
+        done({ patch, additions, note: patch ? "" : "新文件为空" })
+      })
+  })
   // Read-only text diff of exactly the clicked file, in the host's own panel
   // slot: the same window model the built-in viewer uses, so it fills the window.
   // panel.open only succeeds on the session route, hence the viewer fallback.
@@ -240,7 +258,9 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
     // throwing out of the click handler and tearing down the sidebar.
     Promise.resolve(props.context.client?.vcs?.diff({ location, mode: "working", context: 3 })).then((result: any) => {
       const hit = (result?.data ?? []).find((item: any) => item.file === path || item.file?.endsWith(`/${path}`))
-      setPanelFile({ path, patch: typeof hit?.patch === "string" ? hit.patch : "", additions: hit?.additions, deletions: hit?.deletions, note: hit ? "" : "working diff 里没有这个文件（可能是未跟踪文件）" })
+      if (hit) return setPanelFile({ path, patch: typeof hit.patch === "string" ? hit.patch : "", additions: hit.additions, deletions: hit.deletions })
+      untrackedPatch(path, location.directory).then((fallback) =>
+        setPanelFile({ path, ...fallback }))
     }).catch((error: any) => setPanelFile({ path, patch: "", note: `client.vcs.diff 失败：${error?.message ?? error}` }))
   }
   const sync = (value: ReturnType<typeof parseStatus>) => {
