@@ -251,7 +251,7 @@ function GitFiles(props: { context: any; sessionID: string; prefs: any; setPrefs
     const location = props.context.data.session.get(props.sessionID)?.location ?? props.context.data.location.default()
     if (!location?.directory) return
     setPanelFile({ path, patch: "" })
-    const opened = props.context.ui.panel.open(PANEL, { presentation: "panel" })
+    const opened = props.context.ui.panel.open(PANEL, { presentation: "fullscreen" })
     log("open", path, "opened=", opened, "sessions=", props.context.data.session.get(props.sessionID) ? "session" : "no-session")
     if (!opened) return props.context.keymap?.dispatch?.("diff.open")
     // Promise.resolve keeps a missing client method inside the catch instead of
